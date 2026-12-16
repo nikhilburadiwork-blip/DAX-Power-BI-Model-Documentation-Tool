@@ -135,6 +135,14 @@ def export_pdf(doc: Document, path: Path) -> None:
         Paragraph("Contents", ParagraphStyle("ContentsTitle", parent=h1)),
         contents,
         PageBreak(),
+        Paragraph("Health check", h1),
+        Paragraph(escape(doc.health_basis), text),
+        Spacer(1, 6),
+        grid(
+            ["Severity", "Area", "Item", "Problem", "Why it matters", "How to fix"],
+            [(f.severity, f.area, f.item, f.problem, f.why, f.fix) for f in doc.health],
+            [1.3, 1.5, 3, 4.5, 3.5, 3.5],
+        ),
         Paragraph("Relationships", h1),
         grid(
             ["From", "To", "Cardinality", "Filter direction", "Active"],
@@ -192,9 +200,12 @@ def export_pdf(doc: Document, path: Path) -> None:
         Paragraph(escape(doc.usage_basis), text),
         Spacer(1, 6),
         grid(
-            ["Type", "Table", "Name", "Status", "Used by"],
-            [(u.type, u.field.table, u.field.name, u.status, "\n".join(u.used_by)) for u in doc.review],
-            [1, 2.5, 3, 2.5, 4],
+            ["Type", "Table", "Name", "Status", "Size (KB)", "Used by"],
+            [
+                (u.type, u.field.table, u.field.name, u.status, doc.size_kb(u.field), "\n".join(u.used_by))
+                for u in doc.review
+            ],
+            [1, 2.5, 3, 2.5, 1.2, 4],
         ),
         Paragraph("Naming issues", h1),
         grid(

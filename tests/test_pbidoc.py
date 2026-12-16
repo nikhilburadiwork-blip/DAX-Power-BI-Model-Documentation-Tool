@@ -18,9 +18,11 @@ from pbidoc.analyze import (
     missing_fields,
 )
 from pbidoc.desktop import Instance
+from pbidoc.diagnose import diagnose
 from pbidoc.document import build_document
 from pbidoc.export_excel import export_excel
 from pbidoc.export_pdf import export_pdf
+from pbidoc.health import ERROR, SUGGESTION, WARNING, check_health
 from pbidoc.model import Column, Dependency, Hierarchy, Measure, Model, Relationship, RoleFilter, Table
 from pbidoc.report import ReportError, read_report
 
@@ -328,7 +330,7 @@ def test_app_processes_an_upload(client, pbix):
     response = upload(client, pbix, "My Sales.pbix")
     result = finish(client, response)["result"]
     assert dict(result["summary"])["Model"] == "My Sales"
-    assert [s["title"] for s in result["sections"]][:3] == ["Tables", "Columns", "Measures"]
+    assert [s["title"] for s in result["sections"]][:3] == ["Health Check", "Tables", "Columns"]
     job = response.json["job"]
     excel = client.get(f"/api/download/{job}/excel")
     assert excel.data[:2] == b"PK" and "My Sales documentation.xlsx" in excel.headers["Content-Disposition"]
@@ -359,3 +361,85 @@ def test_app_explains_bad_files(client, tmp_path):
 def test_app_refuses_other_websites(client, pbix):
     assert client.get("/api/rules", headers={"Host": "evil.example:80"}).status_code == 403
     assert upload(client, pbix, headers={}).status_code == 403
+
+
+def findings(model, missing=()):
+    result = check_health(model, analyze_usage(model, None), list(missing))
+    return {(f.severity, f.item): f.problem for f in result}
+
+
+def engine(model, orphans=(None, None, None), rows=10, fail=None):
+    """A stand-in for the Power BI engine."""
+
+    def query(text, timeout):
+        if "COLUMNSTATISTICS" in text:
+            row_numbers = [
+                (t.name, "RowNumber-2662979B-1795-4F74-8F37-6A1BA8059B61", None, None, rows, None) for t in model.tables
+            ]
+            flat = [("Sales", "Notes", None, None, 1, None), ("Sales", "Old", 5, 5, 1, None)]
+            return [*row_numbers, *flat, ("Sales", "Amount", 1, 9, 9, None)]
+        if "TABLE_COLUMNS" in text:
+            return [("Sales", "S", "c1", "Old", 1024), ("Sales", "H", "pos", "Old", 0), ("Sales", "S", "c2", "Amount", 0)]
+        if "SEGMENTS" in text:
+            return [("S", "c1", 1024), ("H", "pos", 1024), ("S", "c2", 1024), ("X", "other", 9)]
+        if "EXCEPT" in text:
+            return [orphans]
+        if fail and fail in text:
+            raise RuntimeError("A single value cannot be determined\nstack trace")
+        return [(1,)]
+
+    return query
+
+
+def test_engine_checks_become_findings(model):
+    model.diagnostics = diagnose(model, engine(model, orphans=(2, 30, 4), fail="[Margin]"))
+    assert model.diagnostics.sizes[("sales", "old")] == 3072  # dictionary, data and hierarchy
+    assert model.diagnostics.measures_run == 3
+    model.tables[0].measures[2].error = "Column not found"
+    result = check_health(model, analyze_usage(model, None), [("Gone", "X", "Overview / card")])
+    assert [f.severity for f in result] == sorted([f.severity for f in result], key=[ERROR, WARNING, SUGGESTION].index)
+    text = "\n".join(f"{f.severity} {f.item} {f.problem}" for f in result)
+    assert "Error Sales[Dead] The measure is broken: Column not found" in text
+    assert "Error Gone[X]" in text
+    assert "Warning Sales[Margin] The measure fails when run with no filters: A single value cannot be determined" in text
+    assert "stack trace" not in text
+    assert "No match in Customer for 30 rows (2 different values)" in text
+    assert "No value in 4 rows" in text
+    assert "Warning Sales No values at all in 1 column: Notes" in text
+    assert "Suggestion Sales The same value in every row of 1 column: Old" in text
+
+
+def test_healthy_relationships_are_quiet(model):
+    model.diagnostics = diagnose(model, engine(model))
+    assert not model.diagnostics.orphans and not model.diagnostics.blank_keys
+
+
+def test_live_sources_and_empty_files_are_not_queried(model):
+    model.diagnostics = diagnose(model, engine(model, rows=0))
+    assert "no data" in model.diagnostics.notes[0] and model.diagnostics.measures_run == 0
+    assert not any("no rows" in p for p in findings(model).values())
+    model.tables[0].kind = "DirectQuery"
+    model.diagnostics = diagnose(model, engine(model))
+    assert "DirectQuery" in model.diagnostics.notes[0] and model.diagnostics.measures_run == 0
+
+
+def test_relationship_design(model):
+    r = model.relationships[0]
+    r.direction, r.active = "Both", False
+    item = "Sales[CustomerKey] to Customer[CustomerKey]"
+    assert {(WARNING, item), (SUGGESTION, item)} <= set(findings(model))
+    model.tables[0].measures[0].expression = "// USERELATIONSHIP(Sales[CustomerKey], Customer[CustomerKey])"
+    assert (SUGGESTION, item) in findings(model)  # only in a comment
+    model.tables[0].measures[0].expression = "CALCULATE(1, USERELATIONSHIP('Customer'[CustomerKey], Sales[CustomerKey]))"
+    assert (SUGGESTION, item) not in findings(model)
+
+
+@pytest.mark.parametrize(
+    "name, flagged",
+    [("order_id", True), ("CustomerKey", True), ("working_pct", True), ("Year", True), ("begin_latitude", True),
+     ("Paid", False), ("hire_charge_per_day", False), ("Amount", False), ("Monkey", False)],
+)  # fmt: skip
+def test_columns_that_should_not_be_added_up(name, flagged):
+    column = Column("T", name, "Data", "Int64", summarize_by="Sum")
+    problems = findings(Model("M", tables=[Table("T", "Import", columns=[column])]))
+    assert any("added up" in p for p in problems.values()) is flagged

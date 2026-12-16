@@ -29,7 +29,7 @@ _KEEP = 10  # finished jobs held in memory for download
 _MAX_UPLOAD = 1024**3
 _MAX_UNZIPPED = 4 * 1024**3
 _STAGES = ["Waiting for the previous file", "Checking the file", "Starting Power BI Desktop", "Loading the model",
-           "Building the documentation"]  # fmt: skip
+           "Running health checks", "Building the documentation"]  # fmt: skip
 
 
 @dataclass

@@ -15,7 +15,10 @@ from pathlib import Path
 
 import psutil
 
+from .diagnose import Query, diagnose
 from .model import Column, Dependency, Hierarchy, Measure, Model, Relationship, RoleFilter, Table
+
+_LOAD_TIMEOUT = 1200  # seconds. Desktop usually takes under two minutes, but can take far longer.
 
 
 class DesktopError(Exception):
@@ -119,7 +122,7 @@ def _close_desktop(process: psutil.Process, data_folder: Path | None) -> None:
 
 
 @contextmanager
-def open_in_desktop(path: Path, timeout: int = 600) -> Iterator[Instance]:
+def open_in_desktop(path: Path, timeout: int = _LOAD_TIMEOUT) -> Iterator[Instance]:
     """Open a temporary copy of a report in its own Desktop window, and close it afterwards.
 
     Desktop is ended without saving, so only pass a copy that nobody is editing.
@@ -154,12 +157,12 @@ def open_in_desktop(path: Path, timeout: int = 600) -> Iterator[Instance]:
             _close_desktop(desktop, data_folder)
 
 
-def read_file(path: Path, progress: Callable[[str], None], timeout: int = 600) -> Model:
+def read_file(path: Path, progress: Callable[[str], None], timeout: int = _LOAD_TIMEOUT) -> Model:
     """Read the model in a saved report. Pass a temporary copy, not the user's own file."""
     progress("Starting Power BI Desktop")
     with open_in_desktop(path, timeout) as instance:
         progress("Loading the model")
-        return read_model(instance, wait_seconds=timeout)
+        return read_model(instance, timeout, progress)
 
 
 def _library_dirs(dll: str) -> list[Path]:
@@ -194,7 +197,9 @@ def _load_dotnet() -> None:
     _load_library("Microsoft.AnalysisServices.AdomdClient.dll")
 
 
-def read_model(instance: Instance, wait_seconds: int = 60) -> Model:
+def read_model(
+    instance: Instance, wait_seconds: int = 60, progress: Callable[[str], None] = lambda stage: None
+) -> Model:
     _load_dotnet()
     from Microsoft.AnalysisServices.Tabular import Server
 
@@ -212,7 +217,10 @@ def read_model(instance: Instance, wait_seconds: int = 60) -> Model:
             server.Refresh(True)
         database = server.Databases[0]
         model = _convert(database, instance.title or str(database.Name))
-        model.dependencies = _read_dependencies(instance.port, str(database.Name))
+        with _open_query(instance.port, str(database.Name)) as query:
+            model.dependencies = _read_dependencies(query)
+            progress("Running health checks")
+            model.diagnostics = diagnose(model, query)
         return model
     finally:
         server.Disconnect()
@@ -259,7 +267,8 @@ def _convert_table(t, default_mode: str) -> Table:
         elif _text(partition.Mode) != "Default":
             kind = _text(partition.Mode)
         break
-    table = Table(t.Name, kind, bool(t.IsHidden), _text(t.Description), expression)
+    errors = [_text(p.ErrorMessage) for p in t.Partitions if p.ErrorMessage]
+    table = Table(t.Name, kind, bool(t.IsHidden), _text(t.Description), expression, "; ".join(errors))
     for c in t.Columns:
         column_kind = _text(c.Type)
         if column_kind == "RowNumber":
@@ -278,6 +287,7 @@ def _convert_table(t, default_mode: str) -> Table:
                 group_by=[g.GroupingColumn.Name for g in related.GroupByColumns] if related is not None else [],
                 description=_text(c.Description),
                 expression=_text(c.Expression) if column_kind == "Calculated" else "",
+                error=_text(c.ErrorMessage),
             )
         )
     for m in t.Measures:
@@ -291,6 +301,7 @@ def _convert_table(t, default_mode: str) -> Table:
                 format=_text(m.FormatString),
                 folder=_text(m.DisplayFolder),
                 description=_text(m.Description),
+                error=_text(m.ErrorMessage),
             )
         )
     for h in t.Hierarchies:
@@ -299,22 +310,36 @@ def _convert_table(t, default_mode: str) -> Table:
     return table
 
 
-def _read_dependencies(port: int, database: str) -> list[Dependency]:
-    """Ask the engine itself which objects each DAX expression uses."""
+@contextmanager
+def _open_query(port: int, database: str) -> Iterator[Query]:
     from Microsoft.AnalysisServices.AdomdClient import AdomdCommand, AdomdConnection
 
     connection = AdomdConnection(f"Data Source=localhost:{port};Initial Catalog={database}")
     connection.Open()
+
+    def query(text: str, timeout: int) -> list[tuple]:
+        command = AdomdCommand(text, connection)
+        command.CommandTimeout = timeout
+        reader = command.ExecuteReader()
+        try:
+            rows = []
+            while reader.Read():
+                rows.append(tuple(reader.GetValue(i) for i in range(reader.FieldCount)))
+            return rows
+        finally:
+            reader.Close()
+
     try:
-        query = (
-            "SELECT OBJECT_TYPE, [TABLE], OBJECT, REFERENCED_TABLE, REFERENCED_OBJECT "
-            "FROM $SYSTEM.DISCOVER_CALC_DEPENDENCY"
-        )
-        reader = AdomdCommand(query, connection).ExecuteReader()
-        rows = []
-        while reader.Read():
-            rows.append(Dependency(*(_text(reader.GetValue(i)) for i in range(5))))
-        reader.Close()
-        return rows
+        yield query
     finally:
         connection.Close()
+
+
+def _read_dependencies(query: Query) -> list[Dependency]:
+    """Ask the engine itself which objects each DAX expression uses."""
+    rows = query(
+        "SELECT OBJECT_TYPE, [TABLE], OBJECT, REFERENCED_TABLE, REFERENCED_OBJECT "
+        "FROM $SYSTEM.DISCOVER_CALC_DEPENDENCY",
+        120,
+    )
+    return [Dependency(*map(_text, row)) for row in rows]

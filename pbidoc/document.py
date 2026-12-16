@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from .analyze import INDIRECT, UNUSED, USED, FieldUsage, NamingIssue, analyze_usage, check_naming, missing_fields
+from .health import SEVERITIES, Finding, check_health
 from .model import Model, key
 from .report import ReportUsage
 
@@ -26,12 +27,27 @@ class Document:
     usage: dict[tuple[str, str], FieldUsage]
     naming: list[NamingIssue]
     missing: list[tuple[str, str, str]]
+    health: list[Finding]
     created: datetime
 
     @property
     def review(self) -> list[FieldUsage]:
-        """Fields that look unused, columns and measures together."""
-        return [u for u in self.usage.values() if u.status != USED]
+        """Fields that look unused, largest first."""
+        unused = [(k, u) for k, u in self.usage.items() if u.status != USED]
+        return [u for _, u in sorted(unused, key=lambda pair: -self.model.diagnostics.sizes.get(pair[0], 0))]
+
+    def size_kb(self, field) -> float | str:
+        size = self.model.diagnostics.sizes.get(key(field.table, field.name))
+        return "" if size is None else round(size / 1024, 1)
+
+    @property
+    def health_basis(self) -> str:
+        found = self.model.diagnostics
+        tested = f"{found.measures_run} measures were run once each, with no filters. " if found.measures_run else ""
+        return (
+            tested + "These checks find technical problems. They cannot tell whether a formula gives the right "
+            "answer for your business. " + " ".join(found.notes)
+        ).strip()
 
     @property
     def usage_basis(self) -> str:
@@ -54,6 +70,7 @@ class Document:
             ("Compatibility level", self.model.compatibility_level),
             ("Report checked", self.report.path.name if self.report else "None"),
             ("Report pages", len(self.report.pages) if self.report else "Not checked"),
+            *((f"Health check: {s.lower()}s", sum(f.severity == s for f in self.health)) for s in SEVERITIES),
             ("Tables", len(tables)),
             ("Columns", sum(len(t.columns) for t in tables)),
             ("Measures", sum(len(t.measures) for t in tables)),
@@ -74,6 +91,12 @@ class Document:
             return item.status, "\n".join(item.used_by)
 
         result = [
+            Section(
+                "Health Check",
+                ["Severity", "Area", "Item", "Problem", "Why it matters", "How to fix"],
+                [(f.severity, f.area, f.item, f.problem, f.why, f.fix) for f in self.health],
+                self.health_basis,
+            ),
             Section(
                 "Tables",
                 ["Table", "Type", "Hidden", "Columns", "Measures", "Description", "DAX (calculated tables)"],
@@ -125,8 +148,11 @@ class Document:
             ),
             Section(
                 "Unused Fields",
-                ["Type", "Table", "Name", "Status", "Used by"],
-                [(u.type, u.field.table, u.field.name, u.status, "\n".join(u.used_by)) for u in self.review],
+                ["Type", "Table", "Name", "Status", "Size (KB)", "Used by"],
+                [
+                    (u.type, u.field.table, u.field.name, u.status, self.size_kb(u.field), "\n".join(u.used_by))
+                    for u in self.review
+                ],
                 self.usage_basis,
             ),
             Section(
@@ -142,12 +168,14 @@ class Document:
 
 
 def build_document(model: Model, report: ReportUsage | None, rules: dict) -> Document:
+    usage, missing = analyze_usage(model, report), missing_fields(model, report)
     return Document(
         model=model,
         report=report,
-        usage=analyze_usage(model, report),
+        usage=usage,
         naming=check_naming(model, rules),
-        missing=missing_fields(model, report),
+        missing=missing,
+        health=check_health(model, usage, missing),
         created=datetime.now(),
     )
 
