@@ -31,7 +31,11 @@
   <div id="working" class="working" role="status" hidden>
     <h2 id="file-name"></h2>
     <ol id="stages"></ol>
-    <p class="hint">This can take a few minutes. Power BI Desktop opens and closes by itself, so leave its window alone.</p>
+    <div id="needs-user" class="attention" hidden>
+      <strong>Power BI Desktop seems to be waiting for you</strong>
+      <p>Close any sign-in or message window it has opened. You do not need to sign in. Processing then continues by itself.</p>
+    </div>
+    <p class="hint">Power BI Desktop opens and closes by itself, so leave its window alone. If a sign-in window appears, it is closed for you.</p>
   </div>
 
   <div id="result" hidden>

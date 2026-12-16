@@ -5,6 +5,7 @@ import ctypes
 import os
 import shutil
 import sys
+import tempfile
 import time
 from functools import cache
 from ctypes import wintypes
@@ -15,10 +16,16 @@ from pathlib import Path
 
 import psutil
 
+from . import signin
 from .diagnose import Query, diagnose
 from .model import Column, Dependency, Hierarchy, Measure, Model, Relationship, RoleFilter, Table
 
-_LOAD_TIMEOUT = 1200  # seconds. Desktop usually takes under two minutes, but can take far longer.
+_LOAD_TIMEOUT = 1200  # seconds
+_IDLE_SECONDS = 20  # how long Desktop may do nothing before it is probably waiting for the user
+_IDLE_CPU = 0.05  # share of one processor core
+NEEDS_USER = "Waiting for you in Power BI Desktop"
+UPLOAD_PREFIX = "pbidoc_"
+OWNER_FILE = "owner.pid"
 
 
 class DesktopError(Exception):
@@ -130,7 +137,7 @@ def open_in_desktop(path: Path, timeout: int = _LOAD_TIMEOUT) -> Iterator[Instan
     path = path.resolve()
     deadline = time.monotonic() + timeout
     try:
-        os.startfile(path, show_cmd=7)  # 7: minimized, without taking focus
+        os.startfile(path)
     except OSError as error:
         raise DesktopError("Power BI Desktop could not be started. Check that it is installed.") from error
     desktop = data_folder = None
@@ -157,12 +164,82 @@ def open_in_desktop(path: Path, timeout: int = _LOAD_TIMEOUT) -> Iterator[Instan
             _close_desktop(desktop, data_folder)
 
 
+def _idle_watch(pid: int) -> Callable[[], bool | None]:
+    """Returns a check for whether Desktop has been idle lately, or None if it is too soon to tell.
+
+    Desktop does nothing while a message or sign-in window is open. A large file that
+    is loading keeps the processor busy.
+    """
+
+    def used() -> float:
+        total = 0.0
+        for process in (psutil.Process(pid), *psutil.Process(pid).children(recursive=True)):
+            try:
+                times = process.cpu_times()
+                total += times.user + times.system
+            except psutil.Error:
+                continue
+        return total
+
+    since, before = time.monotonic(), used()
+
+    def check() -> bool | None:
+        nonlocal since, before
+        elapsed = time.monotonic() - since
+        if elapsed < _IDLE_SECONDS:
+            return None
+        try:
+            now = used()
+        except psutil.Error as error:
+            raise DesktopError("Power BI Desktop closed before the file was read.") from error
+        idle = 0 <= now - before < elapsed * _IDLE_CPU
+        since, before = time.monotonic(), now
+        return idle
+
+    return check
+
+
+def close_abandoned() -> None:
+    """Clean up after an app that was closed while it was processing a file."""
+    for folder in Path(tempfile.gettempdir()).resolve().glob(f"{UPLOAD_PREFIX}*"):
+        try:
+            owner = psutil.Process(int((folder / OWNER_FILE).read_text()))
+            if "python" in owner.name().lower():
+                continue  # another copy of the app is still using it
+        except (OSError, ValueError):
+            continue  # not ours
+        except psutil.NoSuchProcess:
+            pass
+        for report in [*folder.glob("*.pbix"), *folder.rglob("*.pbip")]:
+            desktop = _find_desktop(report)
+            if desktop:
+                try:
+                    engines = [c for c in desktop.children() if c.name().lower() == "msmdsrv.exe"]
+                    data_folder = _data_folder(engines[0]) if engines else None
+                except (psutil.Error, ValueError, IndexError):
+                    data_folder = None
+                _close_desktop(desktop, data_folder)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def read_file(path: Path, progress: Callable[[str], None], timeout: int = _LOAD_TIMEOUT) -> Model:
     """Read the model in a saved report. Pass a temporary copy, not the user's own file."""
     progress("Starting Power BI Desktop")
+    already_open = signin.open_sign_ins()
     with open_in_desktop(path, timeout) as instance:
         progress("Loading the model")
-        return read_model(instance, timeout, progress)
+        is_idle = _idle_watch(instance.pid)
+
+        def while_waiting() -> None:
+            signin.dismiss(instance.pid, already_open)
+            idle = is_idle()
+            if idle is not None:
+                progress(NEEDS_USER if idle else "Loading the model")
+
+        try:
+            return read_model(instance, timeout, progress, while_waiting)
+        finally:
+            signin.dismiss(instance.pid, already_open)  # or it would stay on screen after Desktop has gone
 
 
 def _library_dirs(dll: str) -> list[Path]:
@@ -198,7 +275,10 @@ def _load_dotnet() -> None:
 
 
 def read_model(
-    instance: Instance, wait_seconds: int = 60, progress: Callable[[str], None] = lambda stage: None
+    instance: Instance,
+    wait_seconds: float = 60,
+    progress: Callable[[str], None] = lambda stage: None,
+    while_waiting: Callable[[], None] = lambda: None,
 ) -> Model:
     _load_dotnet()
     from Microsoft.AnalysisServices.Tabular import Server
@@ -211,8 +291,9 @@ def read_model(
             if time.monotonic() > deadline:
                 raise DesktopError(
                     f"Power BI Desktop (port {instance.port}) has no model loaded yet. "
-                    "Wait until the report is fully open, then try again."
+                    "If it is asking you to sign in, close that window. Otherwise wait until the report is open, then try again."
                 )
+            while_waiting()
             time.sleep(2)
             server.Refresh(True)
         database = server.Databases[0]

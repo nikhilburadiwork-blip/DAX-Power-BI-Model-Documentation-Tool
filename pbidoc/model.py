@@ -101,9 +101,14 @@ class Diagnostics:
 
     rows: dict[str, int] = field(default_factory=dict)  # by table name
     sizes: dict[tuple[str, str], int] = field(default_factory=dict)  # bytes, by column key
+    distinct: dict[tuple[str, str], int] = field(default_factory=dict)  # different values, by column key
     flat_columns: dict[tuple[str, str], str] = field(default_factory=dict)  # "empty" or "single"
     orphans: list[tuple[Relationship, int, int]] = field(default_factory=list)  # distinct keys, rows
     blank_keys: list[tuple[Relationship, int]] = field(default_factory=list)  # rows
+    blanks: dict[tuple[str, str], int] = field(default_factory=dict)  # blank rows, by column key
+    duplicates: dict[str, tuple[int, list[str]]] = field(default_factory=dict)  # extra rows, columns ignored
+    days: dict[str, dict[str, list[int]]] = field(default_factory=dict)  # table -> date column -> day numbers
+    texts: dict[tuple[str, str], dict[str, int]] = field(default_factory=dict)  # text value -> rows
     measures_run: int = 0
     failed_measures: list[tuple[str, str, str]] = field(default_factory=list)  # table, measure, message
     slow_measures: list[tuple[str, str]] = field(default_factory=list)

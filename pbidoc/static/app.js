@@ -67,6 +67,7 @@ function drawStages(stages, active) {
 
 async function processFile(file) {
   $("error").hidden = true;
+  $("needs-user").hidden = true;
   $("file-name").textContent = file.name;
   $("stages").replaceChildren(el("li", { className: "now", textContent: "Uploading" }));
   show("working");
@@ -80,6 +81,7 @@ async function processFile(file) {
       if (status.error) throw new Error(status.error);
       if (status.result) return showResult({ id: job, ...status.result });
       drawStages(status.stages, status.stage);
+      $("needs-user").hidden = !status.needsUser;
       await new Promise((resolve) => setTimeout(resolve, 700));
     }
   } catch (error) {
@@ -94,11 +96,12 @@ async function processFile(file) {
 function showResult(data) {
   const facts = Object.fromEntries(data.summary);
   $("name").textContent = facts.Model;
-  $("meta").textContent = `Documented ${facts["Documented on"]}. Report checked: ${facts["Report checked"]}.`;
+  $("meta").textContent = `Documented ${facts["Documented on"]}. Report checked: ${facts["Report checked"]}. Data quality: ${facts["Data quality score"]} (${facts["Data status"]}).`;
   $("excel").href = `/api/download/${data.id}/excel`;
   $("pdf").href = `/api/download/${data.id}/pdf`;
-  const [health, ...others] = data.sections;
-  sections = [health, { title: "Summary", headers: ["Item", "Value"], rows: data.summary, note: "" }, ...others];
+  const lead = data.sections.slice(0, 4); // health check and data quality
+  const others = data.sections.slice(4);
+  sections = [...lead, { title: "Summary", headers: ["Item", "Value"], rows: data.summary, note: "" }, ...others];
   $("tabs").replaceChildren(
     ...sections.map((s, i) => {
       const tab = el("button", { type: "button", textContent: s.title });
@@ -148,10 +151,10 @@ function cell(header, value) {
   if (header.startsWith("DAX") && value) {
     return el("td", { className: "dax" }, el("pre", { textContent: String(value).replace(/^\s*\n|\s+$/g, "") }));
   }
-  if (header === "Severity") {
+  if (header === "Severity" || header === "Result") {
     return el("td", {}, el("span", { className: `tag ${value.toLowerCase()}`, textContent: value }));
   }
-  if (["Usage", "Status"].includes(header) && value !== "Used") {
+  if (["Usage", "Status"].includes(header) && !["Used", "Ready"].includes(value)) {
     return el("td", {}, el("span", { className: "tag", textContent: value }));
   }
   if (header === "Used by") return el("td", { className: "lines" }, el("div", { textContent: value }));

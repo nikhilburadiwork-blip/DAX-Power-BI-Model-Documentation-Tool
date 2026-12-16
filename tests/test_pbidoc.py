@@ -1,12 +1,18 @@
 import io
 import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
 import time
 import zipfile
+from datetime import date
 
 import openpyxl
 import pytest
 
-from pbidoc import cli, desktop
+from pbidoc import cli, desktop, signin
 from pbidoc.analyze import (
     DEFAULT_RULES,
     INDIRECT,
@@ -22,9 +28,16 @@ from pbidoc.diagnose import diagnose
 from pbidoc.document import build_document
 from pbidoc.export_excel import export_excel
 from pbidoc.export_pdf import export_pdf
+from pbidoc.history import History
 from pbidoc.health import ERROR, SUGGESTION, WARNING, check_health
 from pbidoc.model import Column, Dependency, Hierarchy, Measure, Model, Relationship, RoleFilter, Table
+from pbidoc.quality import check_quality
 from pbidoc.report import ReportError, read_report
+
+
+@pytest.fixture(autouse=True)
+def separate_history(tmp_path, monkeypatch):
+    monkeypatch.setenv("PBIDOC_HISTORY", str(tmp_path / "history.db"))
 
 
 def cols(table, *names):
@@ -330,7 +343,7 @@ def test_app_processes_an_upload(client, pbix):
     response = upload(client, pbix, "My Sales.pbix")
     result = finish(client, response)["result"]
     assert dict(result["summary"])["Model"] == "My Sales"
-    assert [s["title"] for s in result["sections"]][:3] == ["Health Check", "Tables", "Columns"]
+    assert [s["title"] for s in result["sections"]][:3] == ["Health Check", "Data Quality", "Validation Results"]
     job = response.json["job"]
     excel = client.get(f"/api/download/{job}/excel")
     assert excel.data[:2] == b"PK" and "My Sales documentation.xlsx" in excel.headers["Content-Disposition"]
@@ -384,6 +397,12 @@ def engine(model, orphans=(None, None, None), rows=10, fail=None):
             return [("S", "c1", 1024), ("H", "pos", 1024), ("S", "c2", 1024), ("X", "other", 9)]
         if "EXCEPT" in text:
             return [orphans]
+        if "COUNTBLANK" in text:
+            return [(0,) * text.count("COUNTBLANK")]
+        if "SUMMARIZECOLUMNS(" in text:
+            return [("red", 4), (None, 1), ("blue", 5)]
+        if "SUMMARIZE(" in text:
+            return [(rows,)]
         if fail and fail in text:
             raise RuntimeError("A single value cannot be determined\nstack trace")
         return [(1,)]
@@ -443,3 +462,208 @@ def test_columns_that_should_not_be_added_up(name, flagged):
     column = Column("T", name, "Data", "Int64", summarize_by="Sum")
     problems = findings(Model("M", tables=[Table("T", "Import", columns=[column])]))
     assert any("added up" in p for p in problems.values()) is flagged
+
+
+# ---------------------------------------------------------------- data quality
+
+TODAY = date(2026, 6, 30)
+
+
+def quality_of(model, previous=None, report=None):
+    return check_quality(model, analyze_usage(model, report), previous, TODAY)
+
+
+def results(quality, check):
+    return [(c.result, c.field) for c in quality.checks if c.check == check]
+
+
+@pytest.fixture
+def loaded():
+    """One loaded table whose Used column counts as used."""
+    columns = [Column("T", n, "Data", "String") for n in ("Used", "Spare", "Day")]
+    model = Model("M", tables=[Table("T", "Import", columns=columns), Table("Typed", "Calculated", columns=cols("Typed", "A"))])
+    model.dependencies = [Dependency("MEASURE", "X", "Y", "T", "Used")]
+    model.diagnostics.rows = {"T": 100, "Typed": 3}
+    model.diagnostics.blanks = {("t", "used"): 0, ("t", "spare"): 0}
+    return model
+
+
+def days(*dates):
+    return [(d - date(1899, 12, 30)).days for d in dates]
+
+
+def test_clean_data_is_ready(loaded):
+    loaded.diagnostics.duplicates = {"T": (0, [])}
+    quality = quality_of(loaded)
+    assert (quality.score, quality.status) == (100, "Ready")
+    assert [t.table for t in quality.tables] == ["T"]  # typed-in tables are not scored
+
+
+@pytest.mark.parametrize("blank, expected", [(4, []), (5, [("Warning", "Used")]), (100, [("Failed", "Used")])])
+def test_missing_values(loaded, blank, expected):
+    loaded.diagnostics.blanks["t", "used"] = blank
+    assert [r for r in results(quality_of(loaded), "Missing values") if r[1]] == expected
+
+
+def test_blanks_in_unused_columns_do_not_count(loaded):
+    loaded.diagnostics.blanks["t", "spare"] = 100
+    quality = quality_of(loaded)
+    assert results(quality, "Missing values") == [("Note", "Spare")]
+    assert (quality.score, quality.status) == (100, "Ready")
+
+
+@pytest.mark.parametrize("extra, result", [(0, "Passed"), (1, "Warning"), (5, "Failed")])
+def test_duplicate_rows(loaded, extra, result):
+    loaded.diagnostics.duplicates = {"T": (extra, ["row_id"])}
+    assert results(quality_of(loaded), "Duplicate rows") == [(result, "")]
+
+
+def test_missing_dates(loaded):
+    month = [date(2026, 6, d) for d in range(1, 31)]
+    loaded.diagnostics.days = {"T": {"Day": days(*month)}}
+    assert results(quality_of(loaded), "Missing dates") == [("Passed", "Day")]
+    loaded.diagnostics.days = {"T": {"Day": days(*(d for d in month if d.day not in (10, 11)))}}
+    quality = quality_of(loaded)
+    assert results(quality, "Missing dates") == [("Warning", "Day")]
+    assert "2 of 30 days" in quality.checks[0].details and "2026-06-10, 2026-06-11" in quality.checks[0].details
+    loaded.diagnostics.days = {"T": {"Day": days(*(d for d in month if d.weekday() < 5))}}
+    assert results(quality_of(loaded), "Missing dates") == [("Note", "Day")]  # regular weekends
+    loaded.diagnostics.days = {"T": {"Day": days(*(date(2026, m, 1) for m in range(1, 13)))}}
+    assert results(quality_of(loaded), "Missing dates") == []  # monthly, not daily
+
+
+def test_unlikely_dates_do_not_hide_gaps(loaded):
+    found = [date(1900, 1, 1), *(date(2026, 6, d) for d in range(1, 31) if d != 10)]
+    loaded.diagnostics.days = {"T": {"Day": days(*found)}}
+    quality = quality_of(loaded)
+    assert results(quality, "Unlikely dates") == [("Warning", "Day")]
+    assert results(quality, "Missing dates") == [("Warning", "Day")]
+
+
+def test_data_types(loaded):
+    numbers = {str(n): 1 for n in range(19)}
+    loaded.diagnostics.texts = {("t", "used"): numbers | {"oops": 2, "N/A": 3}, ("t", "spare"): {"red": 1, "blue": 2}}
+    quality = quality_of(loaded)
+    assert results(quality, "Data types") == [("Warning", "Used")]
+    assert results(quality, "Placeholder values") == [("Note", "Used")]
+    loaded.diagnostics.texts = {("t", "used"): numbers}
+    assert results(quality_of(loaded), "Data types") == [("Note", "Used")]
+    loaded.tables[0].columns[0].name = "asset_code"
+    loaded.diagnostics.texts = {("t", "asset_code"): numbers | {"A-1": 1}}
+    assert results(quality_of(loaded), "Data types") == [("Passed", "")]  # codes are meant to be text
+
+
+@pytest.mark.parametrize(
+    "rows, result", [(100, "Passed"), (85, "Passed"), (80, "Warning"), (50, "Failed"), (200, "Warning"), (0, "Failed")]
+)
+def test_row_count_against_the_last_check(loaded, rows, result):
+    history = History()
+    build_document(loaded, None, DEFAULT_RULES, history)
+    loaded.diagnostics.rows["T"] = rows
+    doc = build_document(loaded, None, DEFAULT_RULES, history)
+    assert results(doc.quality, "Row count") == [(result, "")]
+
+
+def test_history_keeps_each_check_by_name(loaded):
+    for _ in range(2):
+        doc = build_document(loaded, None, DEFAULT_RULES, History())
+    assert len(doc.runs) == 2 and doc.runs[0].when >= doc.runs[1].when
+    assert History().runs("m") and not History().runs("other")
+
+
+def test_quality_is_not_scored_without_data():
+    doc = build_document(Model("Empty"), None, DEFAULT_RULES, History())
+    assert (doc.quality.score, doc.quality.status, doc.runs) == (None, "Not checked", [])
+
+
+def test_unmatched_keys_lower_the_score(model):
+    model.diagnostics = diagnose(model, engine(model, orphans=(1, 2, 1)))
+    quality = quality_of(model)
+    assert results(quality, "Matching keys") == [("Warning", "CustomerKey"), ("Warning", "CustomerKey")]
+    assert next(t for t in quality.tables if t.table == "Sales").parts["Matching keys"] == pytest.approx(0.7)
+
+
+def test_columns_blank_in_the_same_rows_are_one_finding(loaded):
+    loaded.dependencies.append(Dependency("MEASURE", "X", "Y", "T", "Spare"))
+    loaded.diagnostics.blanks = {("t", "used"): 60, ("t", "spare"): 60}
+    assert results(quality_of(loaded), "Missing values") == [("Warning", "Used, Spare")]
+
+
+def test_table_that_stops_before_the_others(loaded):
+    loaded.tables.append(Table("Old", "Import", columns=cols("Old", "Day")))
+    loaded.diagnostics.rows["Old"] = 10
+    june = [date(2026, 6, d) for d in range(1, 31)]
+    loaded.diagnostics.days = {"T": {"Day": days(*june)}, "Old": {"Day": days(*june[:23])}}
+    assert results(quality_of(loaded), "Out of date") == []
+    loaded.diagnostics.days["Old"]["Day"].pop()
+    quality = quality_of(loaded)
+    assert results(quality, "Out of date") == [("Warning", "Day")]
+    assert "8 days before T" in next(c.details for c in quality.checks if c.check == "Out of date")
+
+
+# ---------------------------------------------------------------- stuck and abandoned Desktop sessions
+
+
+def test_app_says_when_desktop_needs_the_user(model, pbix, monkeypatch):
+    from pbidoc import app
+
+    waiting, closed = threading.Event(), threading.Event()
+
+    def read_file(path, progress):
+        progress("Loading the model")
+        progress(desktop.NEEDS_USER)
+        waiting.set()
+        closed.wait(5)
+        progress("Loading the model")
+        return model
+
+    monkeypatch.setattr(app, "read_file", read_file)
+    client = app.create_app().test_client()
+    response = upload(client, pbix)
+    assert waiting.wait(5)
+    status = client.get(f"/api/jobs/{response.json['job']}").json
+    assert status["needsUser"] and status["stage"] == "Loading the model"
+    closed.set()
+    assert finish(client, response)["result"]
+
+
+def test_idle_and_busy_processes_are_told_apart(monkeypatch):
+    monkeypatch.setattr(desktop, "_IDLE_SECONDS", 1)
+    for code, expected in (("import time; time.sleep(30)", True), ("while True: pass", False)):
+        process = subprocess.Popen([sys.executable, "-c", code])
+        try:
+            time.sleep(1)  # let it finish starting
+            check = desktop._idle_watch(process.pid)
+            assert check() is None  # too soon to tell
+            time.sleep(1.2)
+            assert check() is expected
+        finally:
+            process.kill()
+
+
+def test_only_abandoned_uploads_are_cleaned_up(monkeypatch, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    finished = subprocess.Popen([sys.executable, "-c", ""])
+    finished.wait()
+    for name, owner in (("pbidoc_old", finished.pid), ("pbidoc_active", os.getpid()), ("pbidoc_other", None)):
+        (tmp_path / name).mkdir()
+        if owner:
+            (tmp_path / name / desktop.OWNER_FILE).write_text(str(owner))
+    desktop.close_abandoned()
+    assert sorted(p.name for p in tmp_path.glob("pbidoc_*")) == ["pbidoc_active", "pbidoc_other"]
+
+
+def test_only_new_sign_in_windows_blocking_desktop_are_closed(monkeypatch):
+    closed = []
+
+    class User32:
+        PostMessageW = staticmethod(lambda window, *_: closed.append(window))
+
+    monkeypatch.setattr(signin, "_user32", User32)
+    monkeypatch.setattr(signin, "open_sign_ins", lambda: {1, 2})
+    monkeypatch.setattr(signin, "is_blocked", lambda pid: False)
+    signin.dismiss(99, {1})
+    assert closed == []  # another app is asking, not this Desktop
+    monkeypatch.setattr(signin, "is_blocked", lambda pid: True)
+    signin.dismiss(99, {1})
+    assert closed == [2]  # window 1 was there before

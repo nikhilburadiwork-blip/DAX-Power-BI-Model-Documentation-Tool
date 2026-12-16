@@ -5,13 +5,16 @@ import re
 import time
 from collections.abc import Callable
 
-from .model import Diagnostics, Model, key
+from .model import Column, Diagnostics, Model, Table, key
 
 Query = Callable[[str, int], list[tuple]]  # (text, timeout in seconds) -> rows
 
 _MEASURE_TIMEOUT = 15
 _MEASURE_BUDGET = 180  # seconds for all measures together
 _QUERY_TIMEOUT = 60
+_PROFILE_BUDGET = 300  # seconds for all data quality queries together
+_MOST_TEXT_VALUES = 20_000
+_MOST_DAYS = 100_000
 
 
 def diagnose(model: Model, query: Query) -> Diagnostics:
@@ -29,6 +32,7 @@ def diagnose(model: Model, query: Query) -> Diagnostics:
         found.flat_columns.clear()
         return found
     _check_relationships(model, query, found)
+    _profile_data(model, query, found)
     _run_measures(model, query, found)
     return found
 
@@ -49,6 +53,10 @@ def _try(query: Query, text: str, what: str, found: Diagnostics) -> list[tuple]:
 
 def dax_name(table: str, field: str) -> str:
     return "'{}'[{}]".format(table.replace("'", "''"), field.replace("]", "]]"))
+
+
+def _table_name(table: str) -> str:
+    return "'{}'".format(table.replace("'", "''"))
 
 
 def _measure_sizes(query: Query, found: Diagnostics) -> None:
@@ -80,7 +88,9 @@ def _read_statistics(model: Model, query: Query, found: Diagnostics) -> None:
     for table, column, low, high, distinct, *_ in _try(query, "EVALUATE COLUMNSTATISTICS()", "Column contents", found):
         if re.match(r"RowNumber-[0-9A-F]{8}-", column):  # internal column with one value for each row
             found.rows[table] = int(distinct or 0)
-        elif (distinct or 0) <= 1:
+            continue
+        found.distinct[key(table, column)] = int(distinct or 0)
+        if (distinct or 0) <= 1:
             found.flat_columns[key(table, column)] = "empty" if low is None and high is None else "single"
 
 
@@ -89,7 +99,7 @@ def _check_relationships(model: Model, query: Query, found: Diagnostics) -> None
         if not r.cardinality.endswith("to One"):
             continue
         many, one = dax_name(r.from_table, r.from_column), dax_name(r.to_table, r.to_column)
-        table = "'{}'".format(r.from_table.replace("'", "''"))
+        table = _table_name(r.from_table)
         rows = _try(
             query,
             f"EVALUATE VAR Orphans = FILTER(EXCEPT(DISTINCT({many}), DISTINCT({one})), NOT ISBLANK({many})) "
@@ -128,3 +138,67 @@ def _run_measures(model: Model, query: Query, found: Diagnostics) -> None:
                     found.failed_measures.append((table.name, measure.name, _message(error)))
     if unfinished:
         found.notes.append(f"{unfinished} measures were not tested, because the time limit was reached.")
+
+
+def _profile_data(model: Model, query: Query, found: Diagnostics) -> None:
+    """Collect what the data quality checks need from each loaded table."""
+    deadline = time.monotonic() + _PROFILE_BUDGET
+    for table in model.user_tables:
+        if table.kind != "Import" or not found.rows.get(table.name):
+            continue
+        if time.monotonic() > deadline:
+            found.notes.append(f"Data quality was not fully checked from {table.name} on, because the time limit was reached.")
+            return
+        columns = [c for c in table.columns if not c.error]
+        _count_blanks(table, columns, query, found)
+        _count_duplicates(table, columns, query, found)
+        for c in columns:
+            size = found.distinct.get(key(table.name, c.name), 0)
+            if c.data_type == "DateTime" and size > 1:
+                _read_days(table, c, query, found)
+            elif c.data_type == "String" and c.kind == "Data" and 1 < size <= _MOST_TEXT_VALUES:
+                _read_text(table, c, query, found)
+
+
+def _count_blanks(table: Table, columns: list[Column], query: Query, found: Diagnostics) -> None:
+    if not columns:
+        return
+    counts = ", ".join(f'"c{i}", COUNTBLANK({dax_name(table.name, c.name)})' for i, c in enumerate(columns))
+    for row in _try(query, f"EVALUATE ROW({counts})", f"Missing values in {table.name}", found):
+        for c, count in zip(columns, row, strict=True):
+            found.blanks[key(table.name, c.name)] = int(count or 0)
+
+
+def _count_duplicates(table: Table, columns: list[Column], query: Query, found: Diagnostics) -> None:
+    """Rows that repeat another row, leaving out ID columns that number every row."""
+    rows = found.rows[table.name]
+    data = [c for c in columns if c.kind == "Data"]
+    ids = [
+        c.name
+        for c in data
+        if re.search(r"(?:^|[ _a-z])(?:id|key|ID|Id|Key|KEY)$", c.name)
+        and found.distinct.get(key(table.name, c.name)) == rows
+    ]
+    compared = [c for c in data if c.name not in ids]
+    if rows < 2 or len(compared) < 3:
+        return
+    names = ", ".join(dax_name(table.name, c.name) for c in compared)
+    text = f'EVALUATE ROW("n", COUNTROWS(SUMMARIZE({_table_name(table.name)}, {names})))'
+    for (different,) in _try(query, text, f"Duplicate rows in {table.name}", found):
+        found.duplicates[table.name] = (rows - int(different or 0), ids)
+
+
+def _read_days(table: Table, column: Column, query: Query, found: Diagnostics) -> None:
+    name = dax_name(table.name, column.name)
+    text = (
+        f"EVALUATE TOPN({_MOST_DAYS}, DISTINCT(SELECTCOLUMNS("
+        f'FILTER(DISTINCT({name}), NOT ISBLANK({name})), "d", INT({name}))))'
+    )
+    rows = _try(query, text, f"Dates in {table.name}[{column.name}]", found)
+    found.days.setdefault(table.name, {})[column.name] = [int(d) for (d,) in rows if d is not None]
+
+
+def _read_text(table: Table, column: Column, query: Query, found: Diagnostics) -> None:
+    text = f'EVALUATE SUMMARIZECOLUMNS({dax_name(table.name, column.name)}, "n", COUNTROWS({_table_name(table.name)}))'
+    rows = _try(query, text, f"Text in {table.name}[{column.name}]", found)
+    found.texts[key(table.name, column.name)] = {str(v): int(n or 0) for v, n in rows if v is not None}
