@@ -11,6 +11,7 @@ from .desktop import DesktopError, Instance, find_instances, read_model
 from .document import build_document
 from .export_excel import export_excel
 from .export_pdf import export_pdf
+from .history import History
 from .report import ReportError, read_report
 
 _EXPORTERS = {"excel": (".xlsx", export_excel), "pdf": (".pdf", export_pdf)}
@@ -59,7 +60,7 @@ def _document(instance: Instance, args: argparse.Namespace, rules: dict, used_na
     model = read_model(instance)
     report_path = args.report or instance.file
     report = read_report(report_path) if report_path else None
-    doc = build_document(model, report, rules)
+    doc = build_document(model, report, rules, History())
     print(f"\n{model.name}")
     for label, value in doc.summary()[3:]:
         print(f"  {label}: {value}")

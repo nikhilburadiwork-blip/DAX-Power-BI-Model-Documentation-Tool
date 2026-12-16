@@ -84,6 +84,7 @@ main { flex: 1; min-height: 0; padding: 20px; display: flex; flex-direction: col
 #stages .now::before { border-top-color: var(--accent); animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #stages .now::before { animation-duration: 4s; } }
+.attention { margin-bottom: 16px; padding: 12px 14px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); }
 .row { display: flex; gap: 8px; }
 
 details summary { cursor: pointer; color: var(--accent); }
@@ -150,8 +151,9 @@ pre { margin: 0; padding: 8px 10px; overflow: auto; max-height: 120px; backgroun
 pre.open { max-height: none; }
 td .link { margin-top: 4px; font-size: 12px; }
 .tag { padding: 1px 7px; border-radius: 4px; background: var(--warn-bg); color: var(--warn); font-size: 12px; white-space: nowrap; }
-.tag.error { background: var(--bad-bg); color: var(--bad); font-weight: 600; }
-.tag.suggestion { background: var(--tint); color: var(--accent); }
+.tag.error, .tag.failed { background: var(--bad-bg); color: var(--bad); font-weight: 600; }
+.tag.passed { background: none; color: var(--muted); padding-left: 0; }
+.tag.suggestion, .tag.note { background: var(--tint); color: var(--accent); }
 .none { padding: 32px; text-align: center; color: var(--muted); }
 
 @media (max-width: 800px) {

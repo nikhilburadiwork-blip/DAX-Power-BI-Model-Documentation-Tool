@@ -121,6 +121,11 @@ def export_pdf(doc: Document, path: Path) -> None:
     def status(table: str, name: str) -> str:
         return doc.usage[key(table, name)].status
 
+    quality_widths = {
+        "Data Quality": [3, 1, 1.2, 1.4, 1.5, 1.4, 1.5, 1.4, 1.5],
+        "Validation Results": [1, 2.5, 1.6, 2, 5],
+        "Quality History": [2, 1, 1.5, 1, 1, 1.5],
+    }
     contents = TableOfContents()
     contents.levelStyles = [
         ParagraphStyle("Toc1", parent=text, fontName=bold, spaceBefore=4),
@@ -143,6 +148,18 @@ def export_pdf(doc: Document, path: Path) -> None:
             [(f.severity, f.area, f.item, f.problem, f.why, f.fix) for f in doc.health],
             [1.3, 1.5, 3, 4.5, 3.5, 3.5],
         ),
+        Paragraph("Data quality", h1),
+        *[
+            part
+            for s in doc.sections()
+            if s.title in quality_widths and (s.rows or s.title == "Data Quality")
+            for part in (
+                Paragraph(s.title, h3),
+                Paragraph(escape(s.note), text),
+                Spacer(1, 6),
+                grid(s.headers, s.rows, quality_widths[s.title]),
+            )
+        ],
         Paragraph("Relationships", h1),
         grid(
             ["From", "To", "Cardinality", "Filter direction", "Active"],

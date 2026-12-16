@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import tempfile
 import threading
 import uuid
@@ -20,8 +21,9 @@ from werkzeug.serving import make_server
 
 from .analyze import DEFAULT_RULES
 from .cli import _EXPORTERS, safe_file_name
-from .desktop import DesktopError, read_file
+from .desktop import NEEDS_USER, OWNER_FILE, UPLOAD_PREFIX, DesktopError, close_abandoned, read_file
 from .document import Document, build_document
+from .history import History
 from .report import ReportError, read_report
 
 _STATIC = Path(__file__).parent / "static"
@@ -35,6 +37,7 @@ _STAGES = ["Waiting for the previous file", "Checking the file", "Starting Power
 @dataclass
 class Job:
     stage: str = _STAGES[0]
+    needs_user: bool = False
     error: str = ""
     document: Document | None = None
 
@@ -68,7 +71,9 @@ def _unpack_project(archive: Path, folder: Path) -> Path:
 
 def _process(job: Job, folder: tempfile.TemporaryDirectory, path: Path, rules: dict, turn: threading.Lock) -> None:
     def progress(stage: str) -> None:
-        job.stage = stage
+        job.needs_user = stage == NEEDS_USER
+        if not job.needs_user:
+            job.stage = stage
 
     with folder, turn:
         try:
@@ -79,7 +84,7 @@ def _process(job: Job, folder: tempfile.TemporaryDirectory, path: Path, rules: d
             model = read_file(path, progress)
             progress("Building the documentation")
             model.name = path.stem
-            job.document = build_document(model, report, rules)
+            job.document = build_document(model, report, rules, History())
         except (DesktopError, ReportError, ValueError, OSError) as error:
             job.error = str(error)
         except Exception as error:  # .NET errors arrive as their own types
@@ -129,7 +134,8 @@ def create_app() -> Flask:
         if suffix not in (".pbix", ".zip"):
             raise ValueError("Choose a .pbix file, or a .zip of a PBIP project folder.")
         chosen = _read_rules(json.loads(request.form.get("rules", "{}")))
-        folder = tempfile.TemporaryDirectory(prefix="pbidoc_", ignore_cleanup_errors=True)
+        folder = tempfile.TemporaryDirectory(prefix=UPLOAD_PREFIX, ignore_cleanup_errors=True)
+        (Path(folder.name) / OWNER_FILE).write_text(str(os.getpid()))
         path = Path(folder.name).resolve() / f"{safe_file_name(PureWindowsPath(name).stem)}{suffix}"
         sent.save(path)
 
@@ -156,7 +162,7 @@ def create_app() -> Flask:
                 ],
             }
         stages = _STAGES if job.stage == _STAGES[0] else _STAGES[1:]
-        return jsonify(stage=job.stage, stages=stages, error=job.error, result=result)
+        return jsonify(stage=job.stage, stages=stages, needsUser=job.needs_user, error=job.error, result=result)
 
     @app.get("/api/download/<job_id>/<kind>")
     def download(job_id, kind):
@@ -176,6 +182,7 @@ def create_app() -> Flask:
 
 def run(open_browser: bool = True) -> int:
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    close_abandoned()
     server = make_server("127.0.0.1", 0, create_app(), threaded=True)  # 0 picks a free port
     address = f"http://127.0.0.1:{server.server_port}"
     print(f"Power BI Model Documentation is running at {address}")

@@ -2,7 +2,7 @@
 
 Documents Power BI semantic models: upload a report, review the results, and download them as an Excel workbook or a PDF. It only reads: it never changes the model or the report.
 
-It starts with a health check that lists errors, data problems and design issues, with how to fix each one. It also covers tables, columns, measures and their DAX, relationships, hierarchies, row-level security, potentially unused fields, and naming issues.
+It checks whether the data is ready for reporting, and runs a health check that lists errors, data problems and design issues, with how to fix each one. It also covers tables, columns, measures and their DAX, relationships, hierarchies, row-level security, potentially unused fields, and naming issues.
 
 ## Requirements
 
@@ -15,7 +15,7 @@ It starts with a health check that lists errors, data problems and design issues
 Double-click **Start App.cmd**. The first run on a new computer sets itself up, which needs an internet connection. The app then opens in your browser.
 
 1. Drop in a `.pbix` file, or a `.zip` of a PBIP project folder.
-2. Wait while it is processed. A Power BI Desktop window opens and closes by itself; leave it alone.
+2. Wait while it is processed. A Power BI Desktop window opens and closes by itself. No account is needed: if a sign-in window appears, it is closed for you.
 3. Review the results, then download the Excel or PDF file.
 
 The tool works on a temporary copy, so your own file is never changed, and the copy is deleted afterwards. Everything stays on this computer. Files are processed one at a time.
@@ -65,6 +65,23 @@ If you opened the report by double-clicking its file, the tool finds that file i
 - **Suggestion:** worth tidying up, such as unused columns and what they take up.
 
 Each measure is run once with no filters, so one that only fails under a particular filter is not caught. The checks cannot tell whether a formula is right for your business. Data checks are skipped for DirectQuery models and for files that contain no data.
+
+## Reading the data quality results
+
+The status is **Ready**, **Review needed** (there are warnings) or **Not ready** (something failed). The score is out of 100.
+
+| Check | Warning | Failed |
+|---|---|---|
+| Missing values | A used column is 5% or more blank | A used column is completely blank |
+| Duplicate rows | Any row repeats another, ignoring unique ID columns | 5% or more of the rows |
+| Missing dates | A daily table has gaps, other than regular weekends | |
+| Out of date | A daily table ends more than 7 days before the others | |
+| Unlikely dates | Before 1950, or more than 10 years ahead | |
+| Row count | Down 20% or more, or doubled, since the last check | Down 50% or more, or no rows |
+| Data types | A text column of numbers or dates holds values that do not fit | |
+| Matching keys | Rows with a blank key, or no match in a related table | |
+
+History is kept in `%LOCALAPPDATA%\pbidoc\history.db`, by file name, so keep the same name when you check a newer version of a report. It holds scores and row counts, not data from your reports. Delete the file to start again. Set `PBIDOC_HISTORY` to keep it elsewhere.
 
 ## Reading the unused fields list
 
