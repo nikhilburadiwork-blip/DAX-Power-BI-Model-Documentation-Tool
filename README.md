@@ -1,0 +1,91 @@
+# Power BI Model Documentation Tool
+
+Documents Power BI semantic models: upload a report, review the results, and download them as an Excel workbook or a PDF. It only reads: it never changes the model or the report.
+
+It covers tables, columns, measures and their DAX, relationships, hierarchies, row-level security, potentially unused fields, and naming issues.
+
+## Requirements
+
+- Windows with Power BI Desktop
+- Python 3.11 or later (64-bit)
+- Microsoft's Analysis Services libraries (TOM and ADOMD). The tool looks in the Tabular Editor and DAX Studio folders and in the Windows assembly cache, where SQL Server Management Studio installs them. If yours are elsewhere, set `PBIDOC_TOM_DIR` to that folder.
+
+## Start the app
+
+Double-click **Start App.cmd**. The first run on a new computer sets itself up, which needs an internet connection. The app then opens in your browser.
+
+1. Drop in a `.pbix` file, or a `.zip` of a PBIP project folder.
+2. Wait while it is processed. A Power BI Desktop window opens and closes by itself; leave it alone.
+3. Review the results, then download the Excel or PDF file.
+
+The tool works on a temporary copy, so your own file is never changed, and the copy is deleted afterwards. Everything stays on this computer. Files are processed one at a time.
+
+Keep the black console window open while you use the app. Close it to stop.
+
+The rest of this page covers the command line, which documents models you already have open.
+
+## Setup
+
+Run in PowerShell, from this folder:
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+## Command line
+
+Open a report in Power BI Desktop, wait for it to finish loading, then:
+
+```powershell
+# Show the open models
+.\.venv\Scripts\python.exe -m pbidoc list
+
+# Document the open model
+.\.venv\Scripts\python.exe -m pbidoc document
+```
+
+Files are written to the `output` folder, replacing earlier ones with the same name.
+
+| Option | Purpose |
+|---|---|
+| `--port 50577` | Choose a model when several are open |
+| `--all` | Document every open model |
+| `--report "C:\path\Sales.pbip"` | Report to check for field usage: a `.pbix`, `.pbip` or `.Report` folder |
+| `--format excel` | Write only Excel (or only `pdf`) |
+| `--output docs` | Write to another folder |
+| `--rules rules.json` | Change the naming rules |
+
+If you opened the report by double-clicking its file, the tool finds that file itself. If you used **File > Open** inside Power BI Desktop, add `--report`. Without it, visuals are not checked.
+
+## Reading the unused fields list
+
+- **Potentially unused:** nothing refers to it.
+- **Only used by unused items:** for example, a column used only by a measure that is itself unused.
+
+The report is read from its last saved version, so save before running. The tool cannot see other reports, Excel workbooks or queries that use the same model. Check those before deleting anything.
+
+Hidden date tables that Power BI creates automatically are counted but not documented.
+
+## Naming rules
+
+A rules file needs only the settings you want to change. These are the defaults:
+
+```json
+{
+  "extra_spaces": true,
+  "technical_prefix": ["dim", "fact", "fct", "tbl", "vw", "stg", "src"],
+  "underscore": true,
+  "camel_case": true,
+  "default_name": true,
+  "starts_lowercase": true,
+  "measure_matches_column": true,
+  "ignore_hidden": true
+}
+```
+
+## Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+```

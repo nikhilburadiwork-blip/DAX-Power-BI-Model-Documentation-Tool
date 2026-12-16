@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.pytest_cache/
+output/
+
+# Reports and project archives can contain company data
+*.pbix
+*.pbit
+*.zip

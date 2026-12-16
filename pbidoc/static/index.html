@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Power BI Model Documentation</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <h1>Power BI Model Documentation</h1>
+  <button type="button" id="another" hidden>Process another file</button>
+</header>
+
+<main>
+  <div id="upload" class="upload">
+    <label id="drop" class="drop">
+      <input type="file" id="file" accept=".pbix,.zip">
+      <strong>Drop a Power BI file here</strong>
+      <span class="hint">A .pbix file, or a .zip of a PBIP project folder</span>
+      <span class="button">Choose a file</span>
+    </label>
+    <p id="error" class="error" role="alert" hidden></p>
+    <details>
+      <summary>Naming rules</summary>
+      <div id="rules"></div>
+    </details>
+  </div>
+
+  <div id="working" class="working" role="status" hidden>
+    <h2 id="file-name"></h2>
+    <ol id="stages"></ol>
+    <p class="hint">This can take a few minutes. Power BI Desktop opens and closes by itself, so leave its window alone.</p>
+  </div>
+
+  <div id="result" hidden>
+    <div class="result-head">
+      <div>
+        <h2 id="name"></h2>
+        <p id="meta" class="hint"></p>
+      </div>
+      <div class="row">
+        <a id="excel" class="button">Download Excel</a>
+        <a id="pdf" class="button">Download PDF</a>
+      </div>
+    </div>
+    <nav id="tabs" role="tablist" aria-label="Documentation sections"></nav>
+    <div class="tools">
+      <input type="search" id="search" placeholder="Filter this table" aria-label="Filter this table">
+      <span id="count" class="hint"></span>
+    </div>
+    <p id="note" class="note" hidden></p>
+    <div class="table-wrap" id="panel" role="tabpanel" tabindex="0"></div>
+  </div>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>
