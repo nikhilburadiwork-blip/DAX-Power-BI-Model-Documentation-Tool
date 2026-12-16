@@ -2,7 +2,7 @@
 
 Documents Power BI semantic models: upload a report, review the results, and download them as an Excel workbook or a PDF. It only reads: it never changes the model or the report.
 
-It covers tables, columns, measures and their DAX, relationships, hierarchies, row-level security, potentially unused fields, and naming issues.
+It starts with a health check that lists errors, data problems and design issues, with how to fix each one. It also covers tables, columns, measures and their DAX, relationships, hierarchies, row-level security, potentially unused fields, and naming issues.
 
 ## Requirements
 
@@ -57,6 +57,14 @@ Files are written to the `output` folder, replacing earlier ones with the same n
 | `--rules rules.json` | Change the naming rules |
 
 If you opened the report by double-clicking its file, the tool finds that file itself. If you used **File > Open** inside Power BI Desktop, add `--report`. Without it, visuals are not checked.
+
+## Reading the health check
+
+- **Error:** something is broken, such as a measure with an error, or a visual that uses a field the model no longer has.
+- **Warning:** results may be wrong or slow, such as rows with no match in a related table.
+- **Suggestion:** worth tidying up, such as unused columns and what they take up.
+
+Each measure is run once with no filters, so one that only fails under a particular filter is not caught. The checks cannot tell whether a formula is right for your business. Data checks are skipped for DirectQuery models and for files that contain no data.
 
 ## Reading the unused fields list
 

@@ -25,6 +25,7 @@ class Column:
     group_by: list[str] = field(default_factory=list)
     description: str = ""
     expression: str = ""
+    error: str = ""
 
 
 @dataclass
@@ -37,6 +38,7 @@ class Measure:
     format: str = ""
     folder: str = ""
     description: str = ""
+    error: str = ""
 
 
 @dataclass
@@ -54,6 +56,7 @@ class Table:
     hidden: bool = False
     description: str = ""
     expression: str = ""  # DAX, for calculated tables only
+    error: str = ""
     columns: list[Column] = field(default_factory=list)
     measures: list[Measure] = field(default_factory=list)
     hierarchies: list[Hierarchy] = field(default_factory=list)
@@ -93,6 +96,21 @@ class Dependency:
 
 
 @dataclass
+class Diagnostics:
+    """What the running engine said about the model's data and measures."""
+
+    rows: dict[str, int] = field(default_factory=dict)  # by table name
+    sizes: dict[tuple[str, str], int] = field(default_factory=dict)  # bytes, by column key
+    flat_columns: dict[tuple[str, str], str] = field(default_factory=dict)  # "empty" or "single"
+    orphans: list[tuple[Relationship, int, int]] = field(default_factory=list)  # distinct keys, rows
+    blank_keys: list[tuple[Relationship, int]] = field(default_factory=list)  # rows
+    measures_run: int = 0
+    failed_measures: list[tuple[str, str, str]] = field(default_factory=list)  # table, measure, message
+    slow_measures: list[tuple[str, str]] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # checks that could not be made
+
+
+@dataclass
 class Model:
     name: str
     compatibility_level: int = 0
@@ -100,6 +118,7 @@ class Model:
     relationships: list[Relationship] = field(default_factory=list)
     role_filters: list[RoleFilter] = field(default_factory=list)
     dependencies: list[Dependency] = field(default_factory=list)
+    diagnostics: Diagnostics = field(default_factory=Diagnostics)
 
     @property
     def user_tables(self) -> list[Table]:

@@ -12,6 +12,7 @@
   --warn: #8a4b00;
   --warn-bg: #fdf0dc;
   --bad: #a3201d;
+  --bad-bg: #fde8e7;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -27,6 +28,7 @@
     --warn: #f2bd75;
     --warn-bg: #3a2b16;
     --bad: #ff9c96;
+    --bad-bg: #42201f;
   }
 }
 
@@ -148,6 +150,8 @@ pre { margin: 0; padding: 8px 10px; overflow: auto; max-height: 120px; backgroun
 pre.open { max-height: none; }
 td .link { margin-top: 4px; font-size: 12px; }
 .tag { padding: 1px 7px; border-radius: 4px; background: var(--warn-bg); color: var(--warn); font-size: 12px; white-space: nowrap; }
+.tag.error { background: var(--bad-bg); color: var(--bad); font-weight: 600; }
+.tag.suggestion { background: var(--tint); color: var(--accent); }
 .none { padding: 32px; text-align: center; color: var(--muted); }
 
 @media (max-width: 800px) {

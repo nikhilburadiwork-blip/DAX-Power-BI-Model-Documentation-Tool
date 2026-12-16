@@ -97,12 +97,13 @@ function showResult(data) {
   $("meta").textContent = `Documented ${facts["Documented on"]}. Report checked: ${facts["Report checked"]}.`;
   $("excel").href = `/api/download/${data.id}/excel`;
   $("pdf").href = `/api/download/${data.id}/pdf`;
-  sections = [{ title: "Summary", headers: ["Item", "Value"], rows: data.summary, note: "" }, ...data.sections];
+  const [health, ...others] = data.sections;
+  sections = [health, { title: "Summary", headers: ["Item", "Value"], rows: data.summary, note: "" }, ...others];
   $("tabs").replaceChildren(
     ...sections.map((s, i) => {
       const tab = el("button", { type: "button", textContent: s.title });
       tab.setAttribute("role", "tab");
-      if (i) tab.append(el("span", { className: "n", textContent: s.rows.length }));
+      if (s.title !== "Summary") tab.append(el("span", { className: "n", textContent: s.rows.length }));
       tab.addEventListener("click", () => openTab(i));
       return tab;
     })
@@ -147,12 +148,15 @@ function cell(header, value) {
   if (header.startsWith("DAX") && value) {
     return el("td", { className: "dax" }, el("pre", { textContent: String(value).replace(/^\s*\n|\s+$/g, "") }));
   }
+  if (header === "Severity") {
+    return el("td", {}, el("span", { className: `tag ${value.toLowerCase()}`, textContent: value }));
+  }
   if (["Usage", "Status"].includes(header) && value !== "Used") {
     return el("td", {}, el("span", { className: "tag", textContent: value }));
   }
   if (header === "Used by") return el("td", { className: "lines" }, el("div", { textContent: value }));
   const td = el("td", { textContent: value });
-  if (["Table", "Column", "Measure", "Name", "Field", "Hierarchy"].includes(header)) td.className = "name";
+  if (["Table", "Column", "Measure", "Name", "Field", "Hierarchy", "Item"].includes(header)) td.className = "name";
   if (typeof value === "number") td.className = "num";
   return td;
 }
