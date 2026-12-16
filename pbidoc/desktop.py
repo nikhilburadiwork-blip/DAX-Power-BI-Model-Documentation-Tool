@@ -20,7 +20,7 @@ from . import signin
 from .diagnose import Query, diagnose
 from .model import Column, Dependency, Hierarchy, Measure, Model, Relationship, RoleFilter, Table
 
-_LOAD_TIMEOUT = 1200  # seconds
+_LOAD_TIMEOUT = 2400  # seconds; files of a few GB are slow to open
 _IDLE_SECONDS = 20  # how long Desktop may do nothing before it is probably waiting for the user
 _IDLE_CPU = 0.05  # share of one processor core
 NEEDS_USER = "Waiting for you in Power BI Desktop"

@@ -77,6 +77,7 @@ async function processFile(file) {
   $("stages").replaceChildren(el("li", { className: "now", textContent: "Uploading" }));
   show("working");
   try {
+    await call(`/api/check?size=${file.size}`);
     const form = new FormData();
     form.append("rules", JSON.stringify(readRules()));
     form.append("file", file);

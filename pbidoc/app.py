@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import secrets
+import shutil
 import tempfile
 import threading
 import uuid
@@ -33,8 +34,10 @@ from .sharing import GuessLimit, addresses, get_password_hash, is_port_free
 _STATIC = Path(__file__).parent / "static"
 _MOST_WAITING = 10  # files in the queue, so uploads cannot fill the disk
 _KEEP = 30  # finished jobs held in memory for download
-_MAX_UPLOAD = 1024**3
-_MAX_UNZIPPED = 4 * 1024**3
+_GB = 1024**3
+_MAX_UPLOAD = 3 * _GB
+_SPARE_DISK = 2 * _GB  # left free for Windows and other programs
+_MAX_UNZIPPED = 4 * _GB
 _STAGES = ["Waiting for the previous file", "Checking the file", "Starting Power BI Desktop", "Loading the model",
            "Running health checks", "Building the documentation"]  # fmt: skip
 
@@ -58,6 +61,18 @@ def _read_rules(sent: dict) -> dict:
         else:
             rules[name] = bool(value)
     return rules
+
+
+def _check_size(size: int) -> None:
+    """Refuse a file that is over the limit, or that this computer's disk has no room to process."""
+    if size > _MAX_UPLOAD:
+        raise ValueError(f"That file is larger than the {_MAX_UPLOAD // _GB} GB limit.")
+    # Receiving a file takes two copies for a moment, and then Desktop unpacks its own.
+    needed = 3 * size + _SPARE_DISK
+    free = shutil.disk_usage(tempfile.gettempdir()).free
+    if free < needed:
+        raise ValueError(f"The computer that runs this app needs about {needed / _GB:.1f} GB of free disk space "
+                         f"for this file, and has {free / _GB:.1f} GB. Free some space, then try again.")
 
 
 def _unpack_project(archive: Path, folder: Path) -> Path:
@@ -166,7 +181,7 @@ def create_app(password_hash: str = "") -> Flask:
 
     @app.errorhandler(413)
     def too_large(_):
-        return jsonify(error="That file is larger than the 1 GB limit."), 413
+        return jsonify(error=f"That file is larger than the {_MAX_UPLOAD // _GB} GB limit."), 413
 
     @app.get("/")
     def page():
@@ -180,12 +195,20 @@ def create_app(password_hash: str = "") -> Flask:
     def settings():
         return jsonify(rules=DEFAULT_RULES, shared=bool(password_hash))
 
+    @app.get("/api/check")
+    def check():
+        """Asked before an upload, so a file that cannot be processed is not sent first."""
+        _check_size(request.args.get("size", 0, int))
+        return jsonify(ok=True)
+
     @app.post("/api/upload")
     def upload():
         if "X-Pbidoc" not in request.headers:  # other websites cannot send this header
             abort(403)
         if sum(not (j.document or j.error) for j in list(jobs.values())) >= _MOST_WAITING:
             raise ValueError("The app is busy with other files. Try again in a few minutes.")
+        if (request.content_length or 0) <= _MAX_UPLOAD:  # larger ones get the 413 message
+            _check_size(request.content_length or 0)
         sent = request.files.get("file")
         name = PureWindowsPath(sent.filename or "").name if sent else ""
         suffix = PureWindowsPath(name).suffix.lower()

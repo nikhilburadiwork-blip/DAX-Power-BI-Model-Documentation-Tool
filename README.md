@@ -33,6 +33,10 @@ Double-click **Start Shared App.cmd** instead. The first time, it asks you to ch
 - The connection is not encrypted. Use it only on a network you trust, or over a VPN, and never open it to the internet.
 - To change the password, run `.\.venv\Scripts\python.exe -m pbidoc app --share --new-password`. Add `--port 9000` to use another port.
 
+## Large files
+
+Files can be up to 3 GB. Power BI Desktop loads the whole model into memory, so close other programs before you upload a large one. The app needs free disk space of about three times the file size, plus 2 GB, and says so if there is not enough. Opening a file can take up to 40 minutes before the app gives up.
+
 The rest of this page covers the command line, which documents models you already have open.
 
 ## Setup

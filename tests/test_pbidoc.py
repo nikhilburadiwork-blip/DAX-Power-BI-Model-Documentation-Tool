@@ -738,3 +738,24 @@ def test_password_is_chosen_once_and_stored_scrambled(monkeypatch, tmp_path):
     hashed = sharing.get_password_hash()
     assert check_password_hash(hashed, PASSWORD) and PASSWORD not in path.read_text()
     assert sharing.get_password_hash() == hashed  # not asked again
+
+
+# ---------------------------------------------------------------- large files
+
+
+def test_files_up_to_3_gb_are_accepted_if_the_disk_has_room(client, pbix, monkeypatch):
+    from types import SimpleNamespace
+
+    from pbidoc import app
+
+    gb = 1024**3
+    free = SimpleNamespace(free=12 * gb)
+    monkeypatch.setattr(app.shutil, "disk_usage", lambda path: free)
+    assert client.get(f"/api/check?size={3 * gb}").status_code == 200
+    response = client.get(f"/api/check?size={3 * gb + 1}")
+    assert response.status_code == 400 and "3 GB limit" in response.json["error"]
+    free.free = 7 * gb
+    assert "needs about 8.0 GB" in client.get(f"/api/check?size={2 * gb}").json["error"]
+    free.free = gb
+    response = upload(client, pbix)  # checked again for uploads that skip the question
+    assert response.status_code == 400 and "free disk space" in response.json["error"]
