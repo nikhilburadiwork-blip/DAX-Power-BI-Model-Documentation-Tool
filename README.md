@@ -22,6 +22,17 @@ The tool works on a temporary copy, so your own file is never changed, and the c
 
 Keep the black console window open while you use the app. Close it to stop.
 
+## Share it with other people
+
+Double-click **Start Shared App.cmd** instead. The first time, it asks you to choose a password. It then shows the address to give people, such as `http://your-pc-name:8080`. They need only a browser, the address and the password.
+
+- Windows may ask whether to allow Python through the firewall. Allow it on private or domain networks only. Your IT team may need to approve this.
+- This computer does the work, so it must stay on, signed in to Windows, and running the app. Power BI Desktop windows open on its screen.
+- Files are processed one at a time. People see only the files they upload themselves.
+- Score history is shared: it is kept by file name, so someone who uploads a report with the same name sees its earlier scores and row counts.
+- The connection is not encrypted. Use it only on a network you trust, or over a VPN, and never open it to the internet.
+- To change the password, run `.\.venv\Scripts\python.exe -m pbidoc app --share --new-password`. Add `--port 9000` to use another port.
+
 The rest of this page covers the command line, which documents models you already have open.
 
 ## Setup

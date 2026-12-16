@@ -30,6 +30,7 @@ async function call(url, options) {
     throw new Error("The app has stopped. Start it again, then reload this page.");
   }
   const data = await response.json().catch(() => ({}));
+  if (data.signIn) location.reload(); // shows the sign-in page
   if (!response.ok) throw new Error(data.error || `Something went wrong (error ${response.status}).`);
   return data;
 }
@@ -42,7 +43,11 @@ function show(view) {
 // ---------- upload
 
 async function loadRules() {
-  const defaults = await call("/api/rules");
+  const { rules: defaults, shared } = await call("/api/settings");
+  if (shared) {
+    $("needs-user-text").textContent = "It is open on the computer that runs this app. Ask the person who shared it to close any message window there.";
+    $("working-hint").textContent = "Files are processed one at a time, so yours may wait for others to finish.";
+  }
   for (const [name, label] of Object.entries(RULE_LABELS)) {
     const box = el("input", { type: "checkbox", checked: defaults[name] });
     box.dataset.rule = name;

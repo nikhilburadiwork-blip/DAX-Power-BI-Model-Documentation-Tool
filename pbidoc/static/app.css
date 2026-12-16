@@ -72,6 +72,10 @@ main { flex: 1; min-height: 0; padding: 20px; display: flex; flex-direction: col
 .drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .drop .button { margin-top: 12px; }
 
+.login { width: 100%; max-width: 360px; margin: auto; display: flex; flex-direction: column; gap: 12px; }
+.login h2 { font-size: 18px; }
+.login .error:empty { display: none; }
+
 /* Progress */
 .working { margin: auto; width: 100%; max-width: 420px; }
 .working h2 { margin-bottom: 16px; font-size: 16px; overflow-wrap: anywhere; }
@@ -94,7 +98,7 @@ details summary { cursor: pointer; color: var(--accent); }
 #rules .prefixes { flex-direction: column; gap: 4px; }
 
 /* Controls */
-input[type="text"], input[type="search"] {
+input[type="text"], input[type="search"], input[type="password"] {
   padding: 7px 10px;
   border: 1px solid var(--line);
   border-radius: 6px;

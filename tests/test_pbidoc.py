@@ -372,7 +372,7 @@ def test_app_explains_bad_files(client, tmp_path):
 
 
 def test_app_refuses_other_websites(client, pbix):
-    assert client.get("/api/rules", headers={"Host": "evil.example:80"}).status_code == 403
+    assert client.get("/api/settings", headers={"Host": "evil.example:80"}).status_code == 403
     assert upload(client, pbix, headers={}).status_code == 403
 
 
@@ -667,3 +667,74 @@ def test_only_new_sign_in_windows_blocking_desktop_are_closed(monkeypatch):
     monkeypatch.setattr(signin, "is_blocked", lambda pid: True)
     signin.dismiss(99, {1})
     assert closed == [2]  # window 1 was there before
+
+
+# ---------------------------------------------------------------- sharing
+
+PASSWORD = "correct horse battery"
+
+
+@pytest.fixture
+def shared(model, monkeypatch):
+    from werkzeug.security import generate_password_hash
+
+    from pbidoc import app
+
+    monkeypatch.setattr(app, "read_file", lambda path, progress: model)
+    return app.create_app(generate_password_hash(PASSWORD))
+
+
+def sign_in(app, password=PASSWORD):
+    client = app.test_client()
+    return client, client.post("/login", data={"password": password})
+
+
+def test_shared_app_needs_the_password(shared, pbix):
+    stranger = shared.test_client()
+    assert b"Enter the password" in stranger.get("/").data
+    assert stranger.get("/api/settings").status_code == 401
+    assert upload(stranger, pbix).status_code == 401
+    assert stranger.get("/api/download/x/pdf").status_code == 401
+    assert stranger.get("/static/app.css").status_code == 200
+    client, response = sign_in(shared, "wrong")
+    assert response.status_code == 401 and client.get("/api/settings").status_code == 401
+    client, office = shared.test_client(), "http://office-pc:8080"
+    client.post("/login", data={"password": PASSWORD}, base_url=office)
+    assert client.get("/api/settings", base_url=office).json["shared"] is True
+
+
+def test_visitors_see_only_their_own_files(shared, pbix):
+    (first, _), (second, _) = sign_in(shared), sign_in(shared)
+    response = upload(first, pbix)
+    assert finish(first, response)["result"]
+    job = response.json["job"]
+    assert second.get(f"/api/jobs/{job}").status_code == 404
+    assert second.get(f"/api/download/{job}/excel").status_code == 404
+    assert first.get(f"/api/download/{job}/excel").status_code == 200
+
+
+def test_guessing_the_password_is_stopped(shared):
+    for _ in range(5):
+        assert sign_in(shared, "wrong")[1].status_code == 401
+    assert sign_in(shared)[1].status_code == 429  # even with the right one, until the wait is over
+
+
+def test_errors_do_not_show_folders_on_this_computer(shared, tmp_path):
+    bad = tmp_path / "bad.pbix"
+    bad.write_text("no")
+    client, _ = sign_in(shared)
+    assert finish(client, upload(client, bad))["error"] == "bad.pbix is not a readable .pbix file."
+
+
+def test_password_is_chosen_once_and_stored_scrambled(monkeypatch, tmp_path):
+    from werkzeug.security import check_password_hash
+
+    from pbidoc import sharing
+
+    path = tmp_path / "password.txt"
+    monkeypatch.setenv("PBIDOC_PASSWORD_FILE", str(path))
+    typed = iter(["short", PASSWORD, "different", PASSWORD, PASSWORD])
+    monkeypatch.setattr(sharing.getpass, "getpass", lambda prompt: next(typed))
+    hashed = sharing.get_password_hash()
+    assert check_password_hash(hashed, PASSWORD) and PASSWORD not in path.read_text()
+    assert sharing.get_password_hash() == hashed  # not asked again

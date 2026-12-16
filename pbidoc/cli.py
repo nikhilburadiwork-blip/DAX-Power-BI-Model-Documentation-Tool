@@ -21,7 +21,10 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pbidoc", description="Document models open in Power BI Desktop.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="show the models that are open")
-    commands.add_parser("app", help="open the app in your browser")
+    app = commands.add_parser("app", help="open the app in your browser")
+    app.add_argument("--share", action="store_true", help="let people on your network use it, with a password")
+    app.add_argument("--port", type=int, default=8080, help="port to share on (default: 8080)")
+    app.add_argument("--new-password", action="store_true", help="choose a new password for sharing")
     document = commands.add_parser("document", help="write Excel and PDF documentation")
     which = document.add_mutually_exclusive_group()
     which.add_argument("--port", type=int, help="document the model on this port (see 'list')")
@@ -90,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "app":
         from .app import run
 
-        return run()
+        return run(share=args.share, port=args.port, new_password=args.new_password)
     try:
         instances = find_instances()
         if args.command == "list":
