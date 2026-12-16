@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in - Power BI Model Documentation</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top"><h1>Power BI Model Documentation</h1></header>
+<main>
+  <form class="login" method="post" action="/login">
+    <h2>Enter the password to continue</h2>
+    <p class="hint">Ask the person who shared this address if you do not have it.</p>
+    <input type="password" name="password" aria-label="Password" autocomplete="current-password" required autofocus>
+    <p class="error" role="alert"><!--message--></p>
+    <button type="submit" class="primary">Sign in</button>
+  </form>
+</main>
+</body>
+</html>
